@@ -5,13 +5,14 @@
  * and calls these.
  *
  *   Entity types: rule | exception | gap | sla | decision | standard | lesson
- *                 | precedent | repo | domain | principle
+ *                 | precedent | repo | domain | principle | narrative
  *                 + table | stored_procedure | code  (objects a rule touches)
  *   Relations:    overrides | justified_by | uses_table | uses_sp | uses_code
  *                 | resolved_by | concerns_rule | involves_code  (lessons)
  *                 | located_in  (catalog: object → repo)
  *                 | verified_in | applies_rule  (precedents)
  *                 | owns_repo  (constitution: domain → repo)
+ *                 | flows_through | applies_rule | cites_lesson | relates_to  (narratives)
  *
  * The point of embedding a decision's summary INTO the rule (body + metadata)
  * is that `kb_get rule:X` answers "why" and "what it does not mean" without
@@ -27,6 +28,7 @@ import type { LessonFile } from './lessons.js'
 import type { CatalogFile } from './catalog.js'
 import type { PrecedentFile } from './precedents.js'
 import type { ConstitutionFile } from './constitution.js'
+import type { NarrativeFile } from './narratives.js'
 
 /** What travels inside a rule or standard that cites a decision. */
 export interface DecisionSummary {
@@ -707,4 +709,124 @@ export function ingestConstitution(
     }
   }
   return { domains, principles, edges }
+}
+
+/**
+ * Narratives become `narrative:<id>` entities whose body reads as the flow,
+ * step by step. Each step's object gets a `flows_through` edge and its search
+ * terms, so `kb_by_term <sp>` returns every narrative that walks through it:
+ * whoever changes that object sees which stories to re-check.
+ *
+ * Run last (after rules, lessons and the catalog): edges are only created to
+ * rules and lessons that exist, and objects are created only if missing.
+ */
+export function ingestNarratives(
+  ctx: IngestionContext,
+  files: NarrativeFile[]
+): { narratives: number; edges: number } {
+  let narratives = 0
+  let edges = 0
+  const related: Array<[string, string]> = []
+
+  for (const { file, area, narratives: list } of files) {
+    for (const n of list) {
+      if (!n.id) continue
+      const entityId = `narrative:${n.id}`
+      const steps = Array.isArray(n.pasos) ? n.pasos : []
+      const parts = [n.titulo ?? '']
+      if (n.resumen) parts.push(n.resumen)
+      if (n.nace_en) parts.push(`Nace en: ${n.nace_en}`)
+      steps.forEach((step, i) => {
+        const refs = [...(step.reglas ?? []), ...(step.lecciones ?? [])]
+        const layer = step.capa ? ` (${step.capa})` : ''
+        const cites = refs.length ? ` [${refs.join(', ')}]` : ''
+        const known =
+          step.fuente && step.fuente !== 'codigo'
+            ? ` — según ${step.fuente}, sin confirmar en el código`
+            : ''
+        parts.push(
+          `${i + 1}. ${step.objeto ?? '?'}${layer}: ${step.que_hace ?? ''}${cites}${known}`
+        )
+        if (step.nota) parts.push(`   Ojo: ${step.nota}`)
+      })
+      if (n.termina_en) parts.push(`Termina en: ${n.termina_en}`)
+      if (n.limites?.length) parts.push(`Límites: ${n.limites.join(' · ')}`)
+      if (n.relacionadas?.length) parts.push(`Relacionadas: ${n.relacionadas.join(', ')}`)
+      parts.push(
+        `Verificado: ${n.verificado ?? 'sin fecha'} · Dueño: ${n.owner ?? '—'}` +
+          (n.fuentes?.length ? ` · Fuentes: ${n.fuentes.join('; ')}` : '')
+      )
+
+      ctx.entities.upsert({
+        id: entityId,
+        type: 'narrative',
+        name: `[${n.id}] ${n.titulo ?? 'Sin título'}`,
+        body: parts.join('\n'),
+        metadata: {
+          area,
+          status: n.status ?? 'active',
+          verified: n.verificado ?? null,
+          owner: n.owner ?? null,
+          objects: steps.map((s) => s.objeto).filter((o): o is string => !!o),
+          related: n.relacionadas ?? [],
+        },
+        sourcePath: file,
+      })
+      narratives++
+
+      const terms = new Set<string>(['narrativa', 'flujo', n.id.toLowerCase()])
+      if (area) terms.add(area.toLowerCase())
+      for (const t of n.terminos ?? []) terms.add(t.toLowerCase())
+      for (const step of steps) {
+        if (step.objeto) for (const t of objectTerms(step.objeto)) terms.add(t)
+        for (const r of [...(step.reglas ?? []), ...(step.lecciones ?? [])])
+          terms.add(r.toLowerCase())
+      }
+      ctx.search.clearTerms(entityId)
+      ctx.search.addTerms(entityId, [...terms])
+
+      for (const step of steps) {
+        if (step.objeto) {
+          if (!ctx.entities.getById(step.objeto)) {
+            ctx.entities.upsert({
+              id: step.objeto,
+              ...objectEntity(step.objeto),
+              metadata: { area },
+            })
+          }
+          ctx.edges.upsert({ src: entityId, dst: step.objeto, relation: 'flows_through' })
+          edges++
+        }
+        for (const r of step.reglas ?? []) {
+          const ruleEntity = findRuleEntity(ctx, r)
+          if (!ruleEntity) {
+            ctx.log(`WARN: ${entityId} apunta a la regla ${r}, que no está en la KB`)
+            continue
+          }
+          ctx.edges.upsert({ src: entityId, dst: ruleEntity, relation: 'applies_rule' })
+          edges++
+        }
+        for (const l of step.lecciones ?? []) {
+          if (!ctx.entities.getById(`lesson:${l}`)) {
+            ctx.log(`WARN: ${entityId} apunta a la lección ${l}, que no está en la KB`)
+            continue
+          }
+          ctx.edges.upsert({ src: entityId, dst: `lesson:${l}`, relation: 'cites_lesson' })
+          edges++
+        }
+      }
+      for (const rel of n.relacionadas ?? []) related.push([entityId, `narrative:${rel}`])
+    }
+  }
+
+  // Second pass: a narrative may point to one defined later or in another file.
+  for (const [src, dst] of related) {
+    if (!ctx.entities.getById(dst)) {
+      ctx.log(`WARN: ${src} apunta a ${dst}, que no está en la KB`)
+      continue
+    }
+    ctx.edges.upsert({ src, dst, relation: 'relates_to' })
+    edges++
+  }
+  return { narratives, edges }
 }

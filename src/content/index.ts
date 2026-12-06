@@ -61,6 +61,7 @@ export {
   ingestLessonFiles,
   ingestCatalog,
   ingestPrecedentFiles,
+  ingestNarratives,
   ingestConstitution,
 } from './ingest.js'
 export type { DecisionSummary, Summarize } from './ingest.js'
@@ -76,3 +77,14 @@ export {
   validateConstitution,
 } from './constitution.js'
 export type { Domain, Principle, ConstitutionFile } from './constitution.js'
+export {
+  NARRATIVE_ID_PATTERN,
+  NARRATIVE_STATUSES,
+  NARRATIVE_REQUIRED,
+  NARRATIVE_MAX_AGE_DAYS,
+  STEP_SOURCES,
+  STEP_REQUIRED,
+  loadNarratives,
+  validateNarratives,
+} from './narratives.js'
+export type { Narrative, NarrativeFile, NarrativeStep } from './narratives.js'
