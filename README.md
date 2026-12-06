@@ -226,7 +226,7 @@ Además del modo stdio (1 proceso por dev), el server puede correr en **modo HTT
 ### Encender el server
 
 ```bash
-cd /Users/luis.estrada/Documents/banregio/mcp-kb-server
+cd <ruta-donde-clonaste>/mcp-kb-server
 nvm use 20
 KB_DB_PATH="$(pwd)/kb.db" KB_ALLOW_WRITES=1 node dist/server/http.js
 ```
