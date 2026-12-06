@@ -141,12 +141,82 @@ lessons:
         'tests/meta/test_pld_block_migration_chain.py',
         'tests/meta/test_pld_block_migration_chain.py::test_the_repo_has_a_single_head',
       ]) {
-        expect(ctx.search.byTerm(term).map((h) => h.id), term).toEqual(['lesson:L-OPS-001'])
+        expect(
+          ctx.search.byTerm(term).map((h) => h.id),
+          term
+        ).toEqual(['lesson:L-OPS-001'])
       }
       expect(logs).toContain('WARN: lesson:L-OPS-001 apunta a rule:R-OPS-001, que no está en la KB')
       expect(ctx.edges.outgoing('lesson:L-OPS-001').map((e) => e.relation)).toEqual([
         'involves_code',
       ])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('links a lesson to its open epic and marks a suspected cause, so the KB answers "already reported"', () => {
+    writeFileSync(
+      join(tmp, 'ops', 'incidente.yaml'),
+      `
+metadata:
+  area: ops
+lessons:
+  - id: L-OPS-002
+    titulo: El cierre diario se queda a medias
+    que_paso: dos noches sin terminar
+    causa_raiz: bloqueo con otro proceso
+    causa: sospechada
+    no_hagas: por confirmar
+    haz_en_cambio: por confirmar
+    guarda: { estado: ninguna }
+    evidencia: [INC-0001]
+    epica: PROJ-100
+    codigo: [SP_CIERRE]
+    status: active
+  - id: L-OPS-003
+    titulo: mal
+    que_paso: x
+    causa_raiz: x
+    causa: quizas
+    no_hagas: x
+    haz_en_cambio: x
+    guarda: { estado: ninguna }
+    evidencia: [INC-0002]
+    epica: no es clave
+    status: active
+`
+    )
+    const files = loadLessons(tmp)
+    const { errors, warnings } = validateLessons(files)
+    expect(errors).toEqual([
+      expect.stringContaining('causa "quizas" no es válida'),
+      expect.stringContaining('epica "no es clave" debe ser una clave de Jira'),
+    ])
+    expect(warnings).toContainEqual(expect.stringContaining('L-OPS-002: causa sospechada'))
+
+    const db = new Database({ path: join(tmp, 'kb.db') })
+    runMigrations(db)
+    const ctx: IngestionContext = {
+      db,
+      entities: new EntityRepo(db),
+      edges: new EdgeRepo(db),
+      search: new SearchRepo(db),
+      options: {},
+      log: () => {},
+    }
+    try {
+      ingestLessonFiles(ctx, files)
+      const lesson = ctx.entities.getById('lesson:L-OPS-002')
+      expect(lesson?.body).toContain(
+        'Causa raíz (sospechada, sin confirmar): bloqueo con otro proceso'
+      )
+      expect(lesson?.body).toContain('Épica abierta: PROJ-100')
+      expect(lesson?.metadata).toMatchObject({ cause: 'sospechada', epic: 'PROJ-100' })
+      expect(ctx.search.byTerm('sp_cierre').map((h) => h.id)).toContain('lesson:L-OPS-002')
+      expect(ctx.search.byTerm('proj-100').map((h) => h.id)).toEqual(['lesson:L-OPS-002'])
+      expect(ctx.search.byTerm('epica_abierta').map((h) => h.id)).toContain('lesson:L-OPS-002')
+      expect(ctx.search.byTerm('inc-0001').map((h) => h.id)).toEqual(['lesson:L-OPS-002'])
     } finally {
       db.close()
     }

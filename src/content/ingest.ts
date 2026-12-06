@@ -354,11 +354,16 @@ export function ingestLessonFiles(
       const parts = [lesson.titulo ?? '']
       if (lesson.que_paso) parts.push(`Qué pasó: ${lesson.que_paso}`)
       if (lesson.costo) parts.push(`Costo: ${lesson.costo}`)
-      if (lesson.causa_raiz) parts.push(`Causa raíz: ${lesson.causa_raiz}`)
+      if (lesson.causa_raiz) {
+        const cause = lesson.causa === 'sospechada' ? ' (sospechada, sin confirmar)' : ''
+        parts.push(`Causa raíz${cause}: ${lesson.causa_raiz}`)
+      }
       if (lesson.no_hagas) parts.push(`No hagas: ${lesson.no_hagas}`)
       if (lesson.haz_en_cambio) parts.push(`Haz en cambio: ${lesson.haz_en_cambio}`)
       parts.push(`Guarda (${guard.estado ?? 'sin dato'}): ${guard.detalle ?? '—'}`)
       if (lesson.evidencia?.length) parts.push(`Evidencia: ${lesson.evidencia.join(' · ')}`)
+      if (lesson.epica)
+        parts.push(`Épica abierta: ${lesson.epica} (agrega ahí cualquier incidente nuevo)`)
 
       ctx.entities.upsert({
         id: entityId,
@@ -373,6 +378,8 @@ export function ingestLessonFiles(
           decision: lesson.decision ?? null,
           rules: lesson.reglas ?? [],
           code: lesson.codigo ?? [],
+          cause: lesson.causa ?? 'confirmada',
+          epic: lesson.epica ?? null,
         },
         sourcePath: file,
       })
@@ -385,6 +392,11 @@ export function ingestLessonFiles(
       for (const ref of lesson.codigo ?? []) for (const t of codeTerms(ref)) terms.add(t)
       for (const r of lesson.reglas ?? []) terms.add(r.toLowerCase())
       if (lesson.decision) terms.add(lesson.decision.toLowerCase())
+      if (lesson.epica) {
+        terms.add(lesson.epica.toLowerCase())
+        terms.add('epica_abierta')
+      }
+      if (lesson.causa === 'sospechada') terms.add('causa:sospechada')
       ctx.search.clearTerms(entityId)
       ctx.search.addTerms(entityId, [...terms])
 

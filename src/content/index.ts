@@ -29,6 +29,8 @@ export {
   LESSON_ID_PATTERN,
   LESSON_STATUSES,
   GUARD_STATES,
+  CAUSE_STATES,
+  ISSUE_KEY_PATTERN,
   LESSON_REQUIRED,
   loadLessons,
   validateLessons,
