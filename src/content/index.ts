@@ -59,5 +59,18 @@ export {
   ingestLessonFiles,
   ingestCatalog,
   ingestPrecedentFiles,
+  ingestConstitution,
 } from './ingest.js'
 export type { DecisionSummary, Summarize } from './ingest.js'
+export {
+  DOMAIN_ID_PATTERN,
+  PRINCIPLE_ID_PATTERN,
+  PRINCIPLE_SEVERITIES,
+  VERIFICATIONS,
+  PRINCIPLE_STATUSES,
+  DOMAIN_REQUIRED,
+  PRINCIPLE_REQUIRED,
+  loadConstitution,
+  validateConstitution,
+} from './constitution.js'
+export type { Domain, Principle, ConstitutionFile } from './constitution.js'

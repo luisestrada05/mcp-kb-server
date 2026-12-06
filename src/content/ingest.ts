@@ -5,12 +5,13 @@
  * and calls these.
  *
  *   Entity types: rule | exception | gap | sla | decision | standard | lesson
- *                 | precedent | repo
+ *                 | precedent | repo | domain | principle
  *                 + table | stored_procedure | code  (objects a rule touches)
  *   Relations:    overrides | justified_by | uses_table | uses_sp | uses_code
  *                 | resolved_by | concerns_rule | involves_code  (lessons)
  *                 | located_in  (catalog: object → repo)
  *                 | verified_in | applies_rule  (precedents)
+ *                 | owns_repo  (constitution: domain → repo)
  *
  * The point of embedding a decision's summary INTO the rule (body + metadata)
  * is that `kb_get rule:X` answers "why" and "what it does not mean" without
@@ -25,6 +26,7 @@ import type { StandardFile } from './standards.js'
 import type { LessonFile } from './lessons.js'
 import type { CatalogFile } from './catalog.js'
 import type { PrecedentFile } from './precedents.js'
+import type { ConstitutionFile } from './constitution.js'
 
 /** What travels inside a rule or standard that cites a decision. */
 export interface DecisionSummary {
@@ -289,6 +291,8 @@ export function ingestStandardFiles(
           status: std.status ?? 'active',
           owner: std.owner ?? null,
           decision: decisionRef(why),
+          verificacion: std.verificacion ?? null,
+          gate: std.gate ?? null,
         },
         sourcePath: file,
       })
@@ -303,6 +307,8 @@ export function ingestStandardFiles(
           std.category,
           std.id.toLowerCase(),
           'estandar',
+          typeof std.gate === 'string' ? std.gate : null,
+          typeof std.verificacion === 'string' ? `verificacion:${std.verificacion}` : null,
           ...(std.applies_to ?? []),
         ]
           .filter((t): t is string => !!t)
@@ -594,4 +600,99 @@ export function ingestPrecedentFiles(
     }
   }
   return { precedents, edges }
+}
+
+/**
+ * The constitution becomes `domain:<id>` and `principle:<id>` entities. Both
+ * answer to the term `constitucion`, so a reviewer gets the whole checklist
+ * with one `kb_by_term`. Domains link to their repos (`owns_repo`) when the
+ * catalog already created them — run after `ingestCatalog`.
+ */
+export function ingestConstitution(
+  ctx: IngestionContext,
+  files: ConstitutionFile[]
+): { domains: number; principles: number; edges: number } {
+  let domains = 0
+  let principles = 0
+  let edges = 0
+  const list = (items: unknown): string[] =>
+    Array.isArray(items) ? items.filter((x): x is string => typeof x === 'string') : []
+
+  for (const { file, domains: ds, principles: ps } of files) {
+    for (const d of ds) {
+      if (!d.id) continue
+      const entityId = `domain:${d.id}`
+      const repos = list(d.repos)
+      const parts = [d.descripcion ?? `Dominio ${d.id}`]
+      if (repos.length) parts.push(`Repos: ${repos.join(', ')}`)
+      const owns = list(d.responsable_de)
+      if (owns.length) parts.push(`Responsable de:\n- ${owns.join('\n- ')}`)
+      const notOwns = list(d.no_es_responsable_de)
+      if (notOwns.length) parts.push(`No es responsable de:\n- ${notOwns.join('\n- ')}`)
+      if (d.si_necesita_otro_dominio)
+        parts.push(`Si necesita otro dominio: ${d.si_necesita_otro_dominio}`)
+
+      ctx.entities.upsert({
+        id: entityId,
+        type: 'domain',
+        name: `[dominio] ${d.id}`,
+        body: parts.join('\n'),
+        metadata: { repos },
+        sourcePath: file,
+      })
+      domains++
+      ctx.search.clearTerms(entityId)
+      ctx.search.addTerms(
+        entityId,
+        ['constitucion', 'dominio', d.id, ...repos].map((t) => t.toLowerCase())
+      )
+      for (const repo of repos) {
+        if (ctx.entities.getById(`repo:${repo}`)) {
+          ctx.edges.upsert({ src: entityId, dst: `repo:${repo}`, relation: 'owns_repo' })
+          edges++
+        }
+      }
+    }
+
+    for (const p of ps) {
+      if (!p.id) continue
+      const entityId = `principle:${p.id}`
+      const parts = [
+        p.summary ?? '',
+        `Severidad: ${p.severidad}`,
+        `Verificación: ${p.verificacion}`,
+      ]
+      if (p.como_se_verifica) parts.push(`Cómo se verifica: ${p.como_se_verifica}`)
+      if (p.rationale) parts.push(`Por qué: ${p.rationale}`)
+      if (p.excepciones) parts.push(`Excepciones: ${p.excepciones}`)
+
+      ctx.entities.upsert({
+        id: entityId,
+        type: 'principle',
+        name: `[${p.id}] ${p.summary ?? 'Sin resumen'}`,
+        body: parts.join('\n'),
+        metadata: {
+          severidad: p.severidad ?? null,
+          verificacion: p.verificacion ?? null,
+          status: p.status ?? 'active',
+        },
+        sourcePath: file,
+      })
+      principles++
+      ctx.search.clearTerms(entityId)
+      ctx.search.addTerms(
+        entityId,
+        [
+          'constitucion',
+          'principio',
+          p.id,
+          p.severidad,
+          typeof p.verificacion === 'string' ? `verificacion:${p.verificacion}` : null,
+        ]
+          .filter((t): t is string => !!t)
+          .map((t) => t.toLowerCase())
+      )
+    }
+  }
+  return { domains, principles, edges }
 }
