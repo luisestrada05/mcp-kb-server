@@ -5,12 +5,14 @@
  * and calls these.
  *
  *   Entity types: rule | exception | gap | sla | decision | standard | lesson
- *                 | precedent | repo
+ *                 | precedent | repo | domain | principle | narrative
  *                 + table | stored_procedure | code  (objects a rule touches)
  *   Relations:    overrides | justified_by | uses_table | uses_sp | uses_code
  *                 | resolved_by | concerns_rule | involves_code  (lessons)
  *                 | located_in  (catalog: object → repo)
  *                 | verified_in | applies_rule  (precedents)
+ *                 | owns_repo  (constitution: domain → repo)
+ *                 | flows_through | applies_rule | cites_lesson | relates_to  (narratives)
  *
  * The point of embedding a decision's summary INTO the rule (body + metadata)
  * is that `kb_get rule:X` answers "why" and "what it does not mean" without
@@ -25,6 +27,8 @@ import type { StandardFile } from './standards.js'
 import type { LessonFile } from './lessons.js'
 import type { CatalogFile } from './catalog.js'
 import type { PrecedentFile } from './precedents.js'
+import type { ConstitutionFile } from './constitution.js'
+import type { NarrativeFile } from './narratives.js'
 
 /** What travels inside a rule or standard that cites a decision. */
 export interface DecisionSummary {
@@ -289,6 +293,8 @@ export function ingestStandardFiles(
           status: std.status ?? 'active',
           owner: std.owner ?? null,
           decision: decisionRef(why),
+          verificacion: std.verificacion ?? null,
+          gate: std.gate ?? null,
         },
         sourcePath: file,
       })
@@ -303,6 +309,8 @@ export function ingestStandardFiles(
           std.category,
           std.id.toLowerCase(),
           'estandar',
+          typeof std.gate === 'string' ? std.gate : null,
+          typeof std.verificacion === 'string' ? `verificacion:${std.verificacion}` : null,
           ...(std.applies_to ?? []),
         ]
           .filter((t): t is string => !!t)
@@ -348,11 +356,16 @@ export function ingestLessonFiles(
       const parts = [lesson.titulo ?? '']
       if (lesson.que_paso) parts.push(`Qué pasó: ${lesson.que_paso}`)
       if (lesson.costo) parts.push(`Costo: ${lesson.costo}`)
-      if (lesson.causa_raiz) parts.push(`Causa raíz: ${lesson.causa_raiz}`)
+      if (lesson.causa_raiz) {
+        const cause = lesson.causa === 'sospechada' ? ' (sospechada, sin confirmar)' : ''
+        parts.push(`Causa raíz${cause}: ${lesson.causa_raiz}`)
+      }
       if (lesson.no_hagas) parts.push(`No hagas: ${lesson.no_hagas}`)
       if (lesson.haz_en_cambio) parts.push(`Haz en cambio: ${lesson.haz_en_cambio}`)
       parts.push(`Guarda (${guard.estado ?? 'sin dato'}): ${guard.detalle ?? '—'}`)
       if (lesson.evidencia?.length) parts.push(`Evidencia: ${lesson.evidencia.join(' · ')}`)
+      if (lesson.epica)
+        parts.push(`Épica abierta: ${lesson.epica} (agrega ahí cualquier incidente nuevo)`)
 
       ctx.entities.upsert({
         id: entityId,
@@ -367,6 +380,8 @@ export function ingestLessonFiles(
           decision: lesson.decision ?? null,
           rules: lesson.reglas ?? [],
           code: lesson.codigo ?? [],
+          cause: lesson.causa ?? 'confirmada',
+          epic: lesson.epica ?? null,
         },
         sourcePath: file,
       })
@@ -379,6 +394,11 @@ export function ingestLessonFiles(
       for (const ref of lesson.codigo ?? []) for (const t of codeTerms(ref)) terms.add(t)
       for (const r of lesson.reglas ?? []) terms.add(r.toLowerCase())
       if (lesson.decision) terms.add(lesson.decision.toLowerCase())
+      if (lesson.epica) {
+        terms.add(lesson.epica.toLowerCase())
+        terms.add('epica_abierta')
+      }
+      if (lesson.causa === 'sospechada') terms.add('causa:sospechada')
       ctx.search.clearTerms(entityId)
       ctx.search.addTerms(entityId, [...terms])
 
@@ -594,4 +614,219 @@ export function ingestPrecedentFiles(
     }
   }
   return { precedents, edges }
+}
+
+/**
+ * The constitution becomes `domain:<id>` and `principle:<id>` entities. Both
+ * answer to the term `constitucion`, so a reviewer gets the whole checklist
+ * with one `kb_by_term`. Domains link to their repos (`owns_repo`) when the
+ * catalog already created them — run after `ingestCatalog`.
+ */
+export function ingestConstitution(
+  ctx: IngestionContext,
+  files: ConstitutionFile[]
+): { domains: number; principles: number; edges: number } {
+  let domains = 0
+  let principles = 0
+  let edges = 0
+  const list = (items: unknown): string[] =>
+    Array.isArray(items) ? items.filter((x): x is string => typeof x === 'string') : []
+
+  for (const { file, domains: ds, principles: ps } of files) {
+    for (const d of ds) {
+      if (!d.id) continue
+      const entityId = `domain:${d.id}`
+      const repos = list(d.repos)
+      const parts = [d.descripcion ?? `Dominio ${d.id}`]
+      if (repos.length) parts.push(`Repos: ${repos.join(', ')}`)
+      const owns = list(d.responsable_de)
+      if (owns.length) parts.push(`Responsable de:\n- ${owns.join('\n- ')}`)
+      const notOwns = list(d.no_es_responsable_de)
+      if (notOwns.length) parts.push(`No es responsable de:\n- ${notOwns.join('\n- ')}`)
+      if (d.si_necesita_otro_dominio)
+        parts.push(`Si necesita otro dominio: ${d.si_necesita_otro_dominio}`)
+
+      ctx.entities.upsert({
+        id: entityId,
+        type: 'domain',
+        name: `[dominio] ${d.id}`,
+        body: parts.join('\n'),
+        metadata: { repos },
+        sourcePath: file,
+      })
+      domains++
+      ctx.search.clearTerms(entityId)
+      ctx.search.addTerms(
+        entityId,
+        ['constitucion', 'dominio', d.id, ...repos].map((t) => t.toLowerCase())
+      )
+      for (const repo of repos) {
+        if (ctx.entities.getById(`repo:${repo}`)) {
+          ctx.edges.upsert({ src: entityId, dst: `repo:${repo}`, relation: 'owns_repo' })
+          edges++
+        }
+      }
+    }
+
+    for (const p of ps) {
+      if (!p.id) continue
+      const entityId = `principle:${p.id}`
+      const parts = [
+        p.summary ?? '',
+        `Severidad: ${p.severidad}`,
+        `Verificación: ${p.verificacion}`,
+      ]
+      if (p.como_se_verifica) parts.push(`Cómo se verifica: ${p.como_se_verifica}`)
+      if (p.rationale) parts.push(`Por qué: ${p.rationale}`)
+      if (p.excepciones) parts.push(`Excepciones: ${p.excepciones}`)
+
+      ctx.entities.upsert({
+        id: entityId,
+        type: 'principle',
+        name: `[${p.id}] ${p.summary ?? 'Sin resumen'}`,
+        body: parts.join('\n'),
+        metadata: {
+          severidad: p.severidad ?? null,
+          verificacion: p.verificacion ?? null,
+          status: p.status ?? 'active',
+        },
+        sourcePath: file,
+      })
+      principles++
+      ctx.search.clearTerms(entityId)
+      ctx.search.addTerms(
+        entityId,
+        [
+          'constitucion',
+          'principio',
+          p.id,
+          p.severidad,
+          typeof p.verificacion === 'string' ? `verificacion:${p.verificacion}` : null,
+        ]
+          .filter((t): t is string => !!t)
+          .map((t) => t.toLowerCase())
+      )
+    }
+  }
+  return { domains, principles, edges }
+}
+
+/**
+ * Narratives become `narrative:<id>` entities whose body reads as the flow,
+ * step by step. Each step's object gets a `flows_through` edge and its search
+ * terms, so `kb_by_term <sp>` returns every narrative that walks through it:
+ * whoever changes that object sees which stories to re-check.
+ *
+ * Run last (after rules, lessons and the catalog): edges are only created to
+ * rules and lessons that exist, and objects are created only if missing.
+ */
+export function ingestNarratives(
+  ctx: IngestionContext,
+  files: NarrativeFile[]
+): { narratives: number; edges: number } {
+  let narratives = 0
+  let edges = 0
+  const related: Array<[string, string]> = []
+
+  for (const { file, area, narratives: list } of files) {
+    for (const n of list) {
+      if (!n.id) continue
+      const entityId = `narrative:${n.id}`
+      const steps = Array.isArray(n.pasos) ? n.pasos : []
+      const parts = [n.titulo ?? '']
+      if (n.resumen) parts.push(n.resumen)
+      if (n.nace_en) parts.push(`Nace en: ${n.nace_en}`)
+      steps.forEach((step, i) => {
+        const refs = [...(step.reglas ?? []), ...(step.lecciones ?? [])]
+        const layer = step.capa ? ` (${step.capa})` : ''
+        const cites = refs.length ? ` [${refs.join(', ')}]` : ''
+        const known =
+          step.fuente && step.fuente !== 'codigo'
+            ? ` — según ${step.fuente}, sin confirmar en el código`
+            : ''
+        parts.push(
+          `${i + 1}. ${step.objeto ?? '?'}${layer}: ${step.que_hace ?? ''}${cites}${known}`
+        )
+        if (step.nota) parts.push(`   Ojo: ${step.nota}`)
+      })
+      if (n.termina_en) parts.push(`Termina en: ${n.termina_en}`)
+      if (n.limites?.length) parts.push(`Límites: ${n.limites.join(' · ')}`)
+      if (n.relacionadas?.length) parts.push(`Relacionadas: ${n.relacionadas.join(', ')}`)
+      parts.push(
+        `Verificado: ${n.verificado ?? 'sin fecha'} · Dueño: ${n.owner ?? '—'}` +
+          (n.fuentes?.length ? ` · Fuentes: ${n.fuentes.join('; ')}` : '')
+      )
+
+      ctx.entities.upsert({
+        id: entityId,
+        type: 'narrative',
+        name: `[${n.id}] ${n.titulo ?? 'Sin título'}`,
+        body: parts.join('\n'),
+        metadata: {
+          area,
+          status: n.status ?? 'active',
+          verified: n.verificado ?? null,
+          owner: n.owner ?? null,
+          objects: steps.map((s) => s.objeto).filter((o): o is string => !!o),
+          related: n.relacionadas ?? [],
+        },
+        sourcePath: file,
+      })
+      narratives++
+
+      const terms = new Set<string>(['narrativa', 'flujo', n.id.toLowerCase()])
+      if (area) terms.add(area.toLowerCase())
+      for (const t of n.terminos ?? []) terms.add(t.toLowerCase())
+      for (const step of steps) {
+        if (step.objeto) for (const t of objectTerms(step.objeto)) terms.add(t)
+        for (const r of [...(step.reglas ?? []), ...(step.lecciones ?? [])])
+          terms.add(r.toLowerCase())
+      }
+      ctx.search.clearTerms(entityId)
+      ctx.search.addTerms(entityId, [...terms])
+
+      for (const step of steps) {
+        if (step.objeto) {
+          if (!ctx.entities.getById(step.objeto)) {
+            ctx.entities.upsert({
+              id: step.objeto,
+              ...objectEntity(step.objeto),
+              metadata: { area },
+            })
+          }
+          ctx.edges.upsert({ src: entityId, dst: step.objeto, relation: 'flows_through' })
+          edges++
+        }
+        for (const r of step.reglas ?? []) {
+          const ruleEntity = findRuleEntity(ctx, r)
+          if (!ruleEntity) {
+            ctx.log(`WARN: ${entityId} apunta a la regla ${r}, que no está en la KB`)
+            continue
+          }
+          ctx.edges.upsert({ src: entityId, dst: ruleEntity, relation: 'applies_rule' })
+          edges++
+        }
+        for (const l of step.lecciones ?? []) {
+          if (!ctx.entities.getById(`lesson:${l}`)) {
+            ctx.log(`WARN: ${entityId} apunta a la lección ${l}, que no está en la KB`)
+            continue
+          }
+          ctx.edges.upsert({ src: entityId, dst: `lesson:${l}`, relation: 'cites_lesson' })
+          edges++
+        }
+      }
+      for (const rel of n.relacionadas ?? []) related.push([entityId, `narrative:${rel}`])
+    }
+  }
+
+  // Second pass: a narrative may point to one defined later or in another file.
+  for (const [src, dst] of related) {
+    if (!ctx.entities.getById(dst)) {
+      ctx.log(`WARN: ${src} apunta a ${dst}, que no está en la KB`)
+      continue
+    }
+    ctx.edges.upsert({ src, dst, relation: 'relates_to' })
+    edges++
+  }
+  return { narratives, edges }
 }

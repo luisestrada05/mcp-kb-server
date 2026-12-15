@@ -17,6 +17,9 @@ import { stringListErrors } from './lists.js'
 export const LESSON_ID_PATTERN = /^L-[A-Z]{2,5}-\d{3,4}$/
 export const LESSON_STATUSES = ['active', 'obsolete'] as const
 export const GUARD_STATES = ['completa', 'parcial', 'ninguna'] as const
+export const CAUSE_STATES = ['confirmada', 'sospechada'] as const
+/** A Jira issue key, e.g. PROJ-123. */
+export const ISSUE_KEY_PATTERN = /^[A-Z][A-Z0-9_]+-\d+$/
 export const LESSON_REQUIRED = [
   'id',
   'titulo',
@@ -47,6 +50,10 @@ export interface Lesson {
   codigo?: string[]
   /** Free search tags for words that appear in no path (e.g. "alembic", "migración"). */
   terminos?: string[]
+  /** Whether `causa_raiz` is proven. Missing = confirmada (lessons predate this field). */
+  causa?: string
+  /** Open epic that will fix it. Lets an agent find "this already has an epic" in the KB, not in Jira. */
+  epica?: string
   status?: string
   [key: string]: unknown
 }
@@ -123,6 +130,26 @@ export function validateLessons(
       }
       if (lesson.decision && opts.knownDecisions && !opts.knownDecisions.has(lesson.decision)) {
         errors.push(`${label}: cita ${lesson.decision} pero no existe`)
+      }
+      if (
+        lesson.causa !== undefined &&
+        !(CAUSE_STATES as readonly string[]).includes(lesson.causa)
+      ) {
+        errors.push(`${label}: causa "${lesson.causa}" no es válida (${CAUSE_STATES.join(', ')})`)
+      }
+      if (lesson.epica !== undefined) {
+        if (typeof lesson.epica !== 'string' || !ISSUE_KEY_PATTERN.test(lesson.epica)) {
+          errors.push(
+            `${label}: epica "${String(lesson.epica)}" debe ser una clave de Jira (PROJ-123)`
+          )
+        } else if (lesson.status === 'obsolete') {
+          warnings.push(`${label}: obsoleta pero sigue apuntando a la épica ${lesson.epica}`)
+        }
+      }
+      if (lesson.causa === 'sospechada') {
+        warnings.push(
+          `${label}: causa sospechada — confírmala antes de tratar "haz_en_cambio" como regla`
+        )
       }
     })
   }
